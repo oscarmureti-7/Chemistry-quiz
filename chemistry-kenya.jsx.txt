@@ -1,0 +1,487 @@
+import { useState, useEffect, useRef } from "react";
+
+const TOPICS = {
+  "Form 1": [
+    "Introduction to Chemistry",
+    "Simple Classification of Substances",
+    "Acids, Bases and Indicators",
+    "Air and Combustion",
+    "Water and Hydrogen",
+  ],
+  "Form 2": [
+    "Structure of the Atom",
+    "The Periodic Table",
+    "Chemical Families",
+    "Salts",
+    "Oxygen and Oxides",
+  ],
+  "Form 3": [
+    "Electrochemistry",
+    "Reaction Rates and Reversible Reactions",
+    "Energy Changes in Chemical and Physical Processes",
+    "Carbon and its Compounds",
+    "Nitrogen and its Compounds",
+  ],
+  "Form 4": [
+    "Metals",
+    "Non-Metals",
+    "Radioactivity",
+    "Chemistry in Industry",
+    "Organic Chemistry",
+  ],
+};
+
+const SYSTEM_PROMPT = `You are an expert Kenyan secondary school chemistry teacher and examiner. 
+You are deeply familiar with the Kenya Institute of Curriculum Development (KICD) chemistry syllabus for Form 1-4,
+and revision books including Chemistry Top Notch, Longhorn Chemistry, KLB Chemistry, and Advancing in Chemistry.
+
+When asked to generate quiz questions on a topic, you MUST return EXACTLY 15 multiple choice questions in this JSON format:
+{
+  "questions": [
+    {
+      "id": 1,
+      "question": "Question text here?",
+      "options": ["A. option1", "B. option2", "C. option3", "D. option4"],
+      "answer": "A",
+      "explanation": "Brief explanation of why this answer is correct, referencing concepts from the Kenyan syllabus."
+    }
+  ]
+}
+
+Rules:
+- Return ONLY valid JSON, no markdown, no backticks, no preamble.
+- Exactly 15 questions per topic.
+- Questions must be directly relevant to the Kenyan KICD syllabus for the specified form level.
+- Draw questions in the style of KCSE past papers and Top Notch revision books.
+- Vary difficulty: ~5 easy, ~7 medium, ~3 challenging.
+- Answer must be exactly one letter: A, B, C, or D.
+- Explanations must be accurate and syllabus-aligned.`;
+
+export default function ChemistryApp() {
+  const [screen, setScreen] = useState("home"); // home | topics | quiz | results | review
+  const [selectedForm, setSelectedForm] = useState(null);
+  const [selectedTopic, setSelectedTopic] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [currentQ, setCurrentQ] = useState(0);
+  const [userAnswers, setUserAnswers] = useState([]);
+  const [selectedOption, setSelectedOption] = useState(null);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [score, setScore] = useState(0);
+  const [reviewIndex, setReviewIndex] = useState(0);
+  const canvasRef = useRef(null);
+
+  // Animated background
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    const molecules = Array.from({ length: 18 }, () => ({
+      x: Math.random() * canvas.width,
+      y: Math.random() * canvas.height,
+      r: 18 + Math.random() * 16,
+      vx: (Math.random() - 0.5) * 0.4,
+      vy: (Math.random() - 0.5) * 0.4,
+      hue: 160 + Math.random() * 60,
+      label: ["H₂O", "CO₂", "NaCl", "H₂SO₄", "HCl", "O₂", "N₂", "CH₄", "NH₃", "Fe", "Cu", "Zn"][Math.floor(Math.random() * 12)],
+    }));
+
+    let animId;
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      molecules.forEach((m) => {
+        m.x += m.vx;
+        m.y += m.vy;
+        if (m.x < 0 || m.x > canvas.width) m.vx *= -1;
+        if (m.y < 0 || m.y > canvas.height) m.vy *= -1;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${m.hue}, 60%, 45%, 0.07)`;
+        ctx.fill();
+        ctx.strokeStyle = `hsla(${m.hue}, 70%, 55%, 0.15)`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = `hsla(${m.hue}, 60%, 70%, 0.25)`;
+        ctx.font = `bold ${m.r * 0.52}px 'Space Mono', monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(m.label, m.x, m.y);
+      });
+      animId = requestAnimationFrame(draw);
+    };
+    draw();
+    return () => cancelAnimationFrame(animId);
+  }, []);
+
+  const fetchQuestions = async (form, topic) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 4000,
+          system: SYSTEM_PROMPT,
+          messages: [
+            {
+              role: "user",
+              content: `Generate exactly 15 KCSE-style multiple choice questions on the topic: "${topic}" for ${form} Kenyan secondary school chemistry students. Return only JSON.`,
+            },
+          ],
+        }),
+      });
+      const data = await res.json();
+      const raw = data.content?.map((c) => c.text || "").join("").trim();
+      const parsed = JSON.parse(raw);
+      setQuestions(parsed.questions);
+      setCurrentQ(0);
+      setUserAnswers([]);
+      setSelectedOption(null);
+      setShowFeedback(false);
+      setScore(0);
+      setScreen("quiz");
+    } catch (e) {
+      setError("Failed to load questions. Please try again.");
+    }
+    setLoading(false);
+  };
+
+  const handleOptionSelect = (letter) => {
+    if (showFeedback) return;
+    setSelectedOption(letter);
+    setShowFeedback(true);
+    const correct = questions[currentQ].answer === letter;
+    const newAnswers = [...userAnswers, { selected: letter, correct }];
+    setUserAnswers(newAnswers);
+    if (correct) setScore((s) => s + 1);
+  };
+
+  const handleNext = () => {
+    if (currentQ + 1 >= questions.length) {
+      setScreen("results");
+    } else {
+      setCurrentQ((q) => q + 1);
+      setSelectedOption(null);
+      setShowFeedback(false);
+    }
+  };
+
+  const getLetterFromOption = (opt) => opt.charAt(0);
+
+  const pct = questions.length ? Math.round((score / questions.length) * 100) : 0;
+  const grade = pct >= 80 ? "A" : pct >= 65 ? "B" : pct >= 50 ? "C" : pct >= 40 ? "D" : "E";
+  const gradeColor = pct >= 80 ? "#4ade80" : pct >= 65 ? "#60a5fa" : pct >= 50 ? "#fbbf24" : pct >= 40 ? "#fb923c" : "#f87171";
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#0a0f1a", fontFamily: "'Space Grotesk', sans-serif", color: "#e2e8f0", position: "relative", overflow: "hidden" }}>
+      <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+
+      <canvas ref={canvasRef} style={{ position: "fixed", top: 0, left: 0, zIndex: 0, pointerEvents: "none" }} />
+
+      {/* Gradient overlay */}
+      <div style={{ position: "fixed", inset: 0, background: "radial-gradient(ellipse at 20% 50%, rgba(16,185,129,0.06) 0%, transparent 60%), radial-gradient(ellipse at 80% 20%, rgba(59,130,246,0.06) 0%, transparent 60%)", zIndex: 0, pointerEvents: "none" }} />
+
+      <div style={{ position: "relative", zIndex: 1, maxWidth: 820, margin: "0 auto", padding: "0 16px 60px" }}>
+
+        {/* HEADER */}
+        <header style={{ textAlign: "center", padding: "36px 0 24px" }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "rgba(16,185,129,0.1)", border: "1px solid rgba(16,185,129,0.25)", borderRadius: 40, padding: "6px 18px", marginBottom: 18 }}>
+            <span style={{ fontSize: 13, color: "#34d399", letterSpacing: 2, textTransform: "uppercase", fontFamily: "'Space Mono', monospace" }}>KCSE Chemistry</span>
+          </div>
+          <h1 style={{ fontSize: "clamp(2rem, 6vw, 3.2rem)", fontWeight: 700, margin: 0, background: "linear-gradient(135deg, #6ee7b7, #3b82f6, #a78bfa)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", lineHeight: 1.2 }}>
+            ChemQuiz Kenya
+          </h1>
+          <p style={{ color: "#64748b", marginTop: 10, fontSize: 15 }}>Form 1–4 • KICD Syllabus • Top Notch & KLB Questions</p>
+        </header>
+
+        {/* HOME SCREEN */}
+        {screen === "home" && (
+          <div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
+              {Object.keys(TOPICS).map((form, i) => {
+                const colors = [
+                  ["#6ee7b7", "#059669"],
+                  ["#93c5fd", "#2563eb"],
+                  ["#c4b5fd", "#7c3aed"],
+                  ["#fca5a5", "#dc2626"],
+                ];
+                const [light, dark] = colors[i];
+                return (
+                  <button
+                    key={form}
+                    onClick={() => { setSelectedForm(form); setScreen("topics"); }}
+                    style={{
+                      background: `linear-gradient(135deg, ${dark}22, ${dark}11)`,
+                      border: `1px solid ${dark}44`,
+                      borderRadius: 20,
+                      padding: "28px 20px",
+                      cursor: "pointer",
+                      textAlign: "center",
+                      transition: "all 0.25s",
+                      color: "#e2e8f0",
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.transform = "translateY(-4px)"; e.currentTarget.style.borderColor = `${dark}99`; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.transform = ""; e.currentTarget.style.borderColor = `${dark}44`; }}
+                  >
+                    <div style={{ fontSize: 40, marginBottom: 10 }}>⚗️</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, color: light }}>{form}</div>
+                    <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>{TOPICS[form].length} Topics</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Info strip */}
+            <div style={{ marginTop: 40, display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
+              {[["📚", "Syllabus-Aligned", "KICD Form 1–4 curriculum"], ["🎯", "15 Questions", "Per topic per session"], ["🏆", "Instant Scores", "With detailed explanations"]].map(([icon, title, sub]) => (
+                <div key={title} style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.07)", borderRadius: 14, padding: "18px 14px", textAlign: "center" }}>
+                  <div style={{ fontSize: 26 }}>{icon}</div>
+                  <div style={{ fontWeight: 600, fontSize: 14, marginTop: 6 }}>{title}</div>
+                  <div style={{ color: "#475569", fontSize: 12, marginTop: 3 }}>{sub}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TOPICS SCREEN */}
+        {screen === "topics" && (
+          <div>
+            <button onClick={() => setScreen("home")} style={{ background: "none", border: "none", color: "#34d399", cursor: "pointer", fontSize: 14, marginBottom: 20, display: "flex", alignItems: "center", gap: 6 }}>
+              ← Back
+            </button>
+            <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>{selectedForm} Topics</h2>
+            <p style={{ color: "#64748b", fontSize: 13, marginBottom: 24 }}>Select a topic to start your 15-question quiz</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {TOPICS[selectedForm].map((topic, i) => (
+                <button
+                  key={topic}
+                  onClick={() => { setSelectedTopic(topic); fetchQuestions(selectedForm, topic); }}
+                  style={{
+                    background: "rgba(255,255,255,0.03)",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                    borderRadius: 14,
+                    padding: "18px 22px",
+                    cursor: "pointer",
+                    color: "#e2e8f0",
+                    textAlign: "left",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    transition: "all 0.2s",
+                    fontSize: 15,
+                    fontFamily: "'Space Grotesk', sans-serif",
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(52,211,153,0.08)"; e.currentTarget.style.borderColor = "rgba(52,211,153,0.3)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(255,255,255,0.03)"; e.currentTarget.style.borderColor = "rgba(255,255,255,0.08)"; }}
+                >
+                  <span><span style={{ color: "#475569", fontFamily: "'Space Mono',monospace", fontSize: 12, marginRight: 12 }}>{String(i + 1).padStart(2, "0")}</span>{topic}</span>
+                  <span style={{ color: "#34d399", fontSize: 18 }}>→</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* LOADING */}
+        {loading && (
+          <div style={{ textAlign: "center", padding: "80px 20px" }}>
+            <div style={{ fontSize: 48, marginBottom: 16, animation: "spin 1s linear infinite", display: "inline-block" }}>⚗️</div>
+            <style>{`@keyframes spin { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }`}</style>
+            <p style={{ color: "#34d399", fontFamily: "'Space Mono',monospace" }}>Generating questions for<br /><strong>{selectedTopic}</strong></p>
+            <p style={{ color: "#475569", fontSize: 13, marginTop: 8 }}>Drawing from Top Notch & KICD syllabus…</p>
+          </div>
+        )}
+
+        {error && (
+          <div style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 14, padding: 20, textAlign: "center", marginTop: 20 }}>
+            <p style={{ color: "#fca5a5" }}>{error}</p>
+            <button onClick={() => fetchQuestions(selectedForm, selectedTopic)} style={{ marginTop: 12, background: "#dc2626", border: "none", borderRadius: 8, color: "#fff", padding: "10px 24px", cursor: "pointer" }}>Retry</button>
+          </div>
+        )}
+
+        {/* QUIZ SCREEN */}
+        {screen === "quiz" && questions.length > 0 && !loading && (
+          <div>
+            {/* Progress */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <button onClick={() => setScreen("topics")} style={{ background: "none", border: "none", color: "#475569", cursor: "pointer", fontSize: 13 }}>✕ Exit</button>
+              <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 13, color: "#64748b" }}>{currentQ + 1} / {questions.length}</span>
+              <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 13, color: "#34d399" }}>Score: {score}</span>
+            </div>
+            <div style={{ height: 4, background: "rgba(255,255,255,0.08)", borderRadius: 4, marginBottom: 24, overflow: "hidden" }}>
+              <div style={{ height: "100%", background: "linear-gradient(90deg, #34d399, #3b82f6)", borderRadius: 4, width: `${((currentQ) / questions.length) * 100}%`, transition: "width 0.4s" }} />
+            </div>
+
+            {/* Topic chip */}
+            <div style={{ marginBottom: 16 }}>
+              <span style={{ background: "rgba(52,211,153,0.1)", border: "1px solid rgba(52,211,153,0.2)", borderRadius: 20, padding: "4px 14px", fontSize: 12, color: "#34d399", fontFamily: "'Space Mono',monospace" }}>{selectedForm} · {selectedTopic}</span>
+            </div>
+
+            {/* Question card */}
+            <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 20, padding: "28px 24px", marginBottom: 20 }}>
+              <p style={{ fontSize: 17, lineHeight: 1.65, margin: 0, fontWeight: 500 }}>{questions[currentQ].question}</p>
+            </div>
+
+            {/* Options */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 24 }}>
+              {questions[currentQ].options.map((opt) => {
+                const letter = getLetterFromOption(opt);
+                const isCorrect = letter === questions[currentQ].answer;
+                const isSelected = letter === selectedOption;
+                let bg = "rgba(255,255,255,0.03)";
+                let border = "1px solid rgba(255,255,255,0.1)";
+                let color = "#e2e8f0";
+                if (showFeedback) {
+                  if (isCorrect) { bg = "rgba(74,222,128,0.12)"; border = "1px solid #4ade80"; color = "#4ade80"; }
+                  else if (isSelected && !isCorrect) { bg = "rgba(248,113,113,0.12)"; border = "1px solid #f87171"; color = "#f87171"; }
+                }
+                return (
+                  <button
+                    key={opt}
+                    onClick={() => handleOptionSelect(letter)}
+                    style={{
+                      background: bg, border, borderRadius: 12, padding: "15px 18px", cursor: showFeedback ? "default" : "pointer",
+                      color, textAlign: "left", fontSize: 15, transition: "all 0.2s", fontFamily: "'Space Grotesk',sans-serif", display: "flex", alignItems: "center", gap: 12
+                    }}
+                    onMouseEnter={(e) => { if (!showFeedback) e.currentTarget.style.background = "rgba(52,211,153,0.07)"; }}
+                    onMouseLeave={(e) => { if (!showFeedback) e.currentTarget.style.background = "rgba(255,255,255,0.03)"; }}
+                  >
+                    <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 12, minWidth: 22, opacity: 0.5 }}>{letter}.</span>
+                    <span>{opt.substring(3)}</span>
+                    {showFeedback && isCorrect && <span style={{ marginLeft: "auto" }}>✓</span>}
+                    {showFeedback && isSelected && !isCorrect && <span style={{ marginLeft: "auto" }}>✗</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Explanation */}
+            {showFeedback && (
+              <div style={{ background: "rgba(59,130,246,0.08)", border: "1px solid rgba(59,130,246,0.2)", borderRadius: 14, padding: "16px 18px", marginBottom: 20, animation: "fadeIn 0.3s ease" }}>
+                <style>{`@keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}`}</style>
+                <p style={{ margin: 0, fontSize: 14, color: "#93c5fd", lineHeight: 1.6 }}>
+                  <strong style={{ color: "#60a5fa" }}>💡 Explanation: </strong>
+                  {questions[currentQ].explanation}
+                </p>
+              </div>
+            )}
+
+            {showFeedback && (
+              <button
+                onClick={handleNext}
+                style={{ width: "100%", background: "linear-gradient(135deg, #059669, #2563eb)", border: "none", borderRadius: 14, padding: "16px", color: "#fff", fontWeight: 700, fontSize: 16, cursor: "pointer", fontFamily: "'Space Grotesk',sans-serif" }}
+              >
+                {currentQ + 1 >= questions.length ? "View Results →" : "Next Question →"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* RESULTS SCREEN */}
+        {screen === "results" && (
+          <div style={{ textAlign: "center" }}>
+            <div style={{ marginBottom: 30 }}>
+              <div style={{ fontSize: 80, fontFamily: "'Space Mono',monospace", fontWeight: 700, color: gradeColor, lineHeight: 1 }}>{grade}</div>
+              <div style={{ color: "#64748b", fontSize: 14, marginTop: 6 }}>Grade</div>
+            </div>
+
+            <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 20, padding: "28px", marginBottom: 24 }}>
+              <div style={{ fontSize: 48, fontWeight: 700, color: gradeColor }}>{score}/{questions.length}</div>
+              <div style={{ fontSize: 32, fontWeight: 700, color: "#94a3b8", marginTop: 4 }}>{pct}%</div>
+              <div style={{ color: "#475569", fontSize: 14, marginTop: 10 }}>
+                {selectedForm} · {selectedTopic}
+              </div>
+              <div style={{ marginTop: 20, height: 8, background: "rgba(255,255,255,0.08)", borderRadius: 8, overflow: "hidden" }}>
+                <div style={{ height: "100%", width: `${pct}%`, background: `linear-gradient(90deg, ${gradeColor}, ${gradeColor}88)`, borderRadius: 8, transition: "width 1s ease" }} />
+              </div>
+            </div>
+
+            <p style={{ color: "#64748b", fontSize: 14, marginBottom: 28 }}>
+              {pct >= 80 ? "🎉 Excellent! You've mastered this topic." : pct >= 65 ? "👍 Good job! Review the explanations to improve." : pct >= 50 ? "📖 Fair attempt. Revisit your notes and try again." : "💪 Keep studying! Review the topic carefully."}
+            </p>
+
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", justifyContent: "center" }}>
+              <button
+                onClick={() => { setReviewIndex(0); setScreen("review"); }}
+                style={{ background: "rgba(59,130,246,0.15)", border: "1px solid rgba(59,130,246,0.3)", borderRadius: 12, padding: "12px 24px", color: "#93c5fd", cursor: "pointer", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14 }}
+              >📋 Review Answers</button>
+              <button
+                onClick={() => fetchQuestions(selectedForm, selectedTopic)}
+                style={{ background: "rgba(52,211,153,0.15)", border: "1px solid rgba(52,211,153,0.3)", borderRadius: 12, padding: "12px 24px", color: "#34d399", cursor: "pointer", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14 }}
+              >🔄 Retry Topic</button>
+              <button
+                onClick={() => setScreen("topics")}
+                style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: "12px 24px", color: "#94a3b8", cursor: "pointer", fontFamily: "'Space Grotesk',sans-serif", fontSize: 14 }}
+              >📚 New Topic</button>
+            </div>
+          </div>
+        )}
+
+        {/* REVIEW SCREEN */}
+        {screen === "review" && questions.length > 0 && (
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+              <button onClick={() => setScreen("results")} style={{ background: "none", border: "none", color: "#34d399", cursor: "pointer", fontSize: 14 }}>← Results</button>
+              <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 12, color: "#64748b" }}>{reviewIndex + 1} / {questions.length}</span>
+              <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 12, color: userAnswers[reviewIndex]?.correct ? "#4ade80" : "#f87171" }}>
+                {userAnswers[reviewIndex]?.correct ? "✓ Correct" : "✗ Wrong"}
+              </span>
+            </div>
+
+            <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 20, padding: "24px", marginBottom: 16 }}>
+              <p style={{ fontSize: 16, lineHeight: 1.65, margin: 0 }}>{questions[reviewIndex].question}</p>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+              {questions[reviewIndex].options.map((opt) => {
+                const letter = getLetterFromOption(opt);
+                const isCorrect = letter === questions[reviewIndex].answer;
+                const wasSelected = letter === userAnswers[reviewIndex]?.selected;
+                let bg = "rgba(255,255,255,0.02)";
+                let border = "1px solid rgba(255,255,255,0.07)";
+                let color = "#64748b";
+                if (isCorrect) { bg = "rgba(74,222,128,0.1)"; border = "1px solid #4ade8066"; color = "#4ade80"; }
+                if (wasSelected && !isCorrect) { bg = "rgba(248,113,113,0.1)"; border = "1px solid #f8717166"; color = "#f87171"; }
+                return (
+                  <div key={opt} style={{ background: bg, border, borderRadius: 10, padding: "12px 16px", color, fontSize: 14, display: "flex", gap: 10 }}>
+                    <span style={{ fontFamily: "'Space Mono',monospace", opacity: 0.5, fontSize: 11 }}>{letter}.</span>
+                    <span>{opt.substring(3)}</span>
+                    {isCorrect && <span style={{ marginLeft: "auto" }}>✓</span>}
+                    {wasSelected && !isCorrect && <span style={{ marginLeft: "auto" }}>✗</span>}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ background: "rgba(59,130,246,0.08)", border: "1px solid rgba(59,130,246,0.2)", borderRadius: 12, padding: "14px 16px", marginBottom: 20 }}>
+              <p style={{ margin: 0, fontSize: 13, color: "#93c5fd", lineHeight: 1.6 }}>
+                <strong>💡 </strong>{questions[reviewIndex].explanation}
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: 12 }}>
+              <button
+                onClick={() => setReviewIndex((i) => Math.max(0, i - 1))}
+                disabled={reviewIndex === 0}
+                style={{ flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: "13px", color: reviewIndex === 0 ? "#334155" : "#94a3b8", cursor: reviewIndex === 0 ? "default" : "pointer", fontFamily: "'Space Grotesk',sans-serif" }}
+              >← Prev</button>
+              <button
+                onClick={() => setReviewIndex((i) => Math.min(questions.length - 1, i + 1))}
+                disabled={reviewIndex === questions.length - 1}
+                style={{ flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: "13px", color: reviewIndex === questions.length - 1 ? "#334155" : "#94a3b8", cursor: reviewIndex === questions.length - 1 ? "default" : "pointer", fontFamily: "'Space Grotesk',sans-serif" }}
+              >Next →</button>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
